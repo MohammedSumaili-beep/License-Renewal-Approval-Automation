@@ -1,0 +1,353 @@
+{
+  "name": "01 - Licenses Escalation & Renewal Request (Signed)",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * *"
+            }
+          ]
+        }
+      },
+      "id": "450c4449-d007-4f12-9e38-5f6fbc38ac47",
+      "name": "Daily 8AM Check",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -336,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Licenses",
+          "mode": "name"
+        },
+        "options": {}
+      },
+      "id": "51499443-9240-47dd-a3ac-0b500ef941e2",
+      "name": "Read Licenses",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        -112,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const crypto = require('crypto');\nconst webhookBase = $env.LICENSE_APPROVAL_WEBHOOK_URL;\n\nconst tokenSecret = $env.LICENSE_SIGNING_SECRET;\n\nfunction signAction(requestId, recordId, decision) {\n  const payload = `${requestId}|${recordId}|${decision}`;\n  return crypto.createHmac('sha256', tokenSecret).update(payload).digest('hex');\n}\n\nconst today = new Date();\ntoday.setHours(0, 0, 0, 0);\nconst out = [];\n\nfor (const item of $input.all()) {\n  const r = item.json;\n  if (!r.expiry_date || r.status === 'Approved') continue;\n  const exp = new Date(r.expiry_date + 'T00:00:00');\n  const daysLeft = Math.ceil((exp - today) / 86400000);\n\n  let stage = null;\n  if (daysLeft <= 7) stage = '7D';\n  else if (daysLeft <= 30) stage = '30D';\n  else if (daysLeft <= 60) stage = '60D';\n\n  if (!stage || stage === r.last_stage) continue;\n\n  const requestId = `REQ-${r.record_id}-${stage}`;\n  const needsApproval = stage === '30D' || stage === '7D';\n  const approveToken = signAction(requestId, r.record_id, 'Approved');\n  const rejectToken = signAction(requestId, r.record_id, 'Rejected');\n  const approveUrl = `${webhookBase}?request_id=${encodeURIComponent(requestId)}&record_id=${encodeURIComponent(r.record_id)}&decision=Approved&token=${approveToken}`;\n  const rejectUrl = `${webhookBase}?request_id=${encodeURIComponent(requestId)}&record_id=${encodeURIComponent(r.record_id)}&decision=Rejected&token=${rejectToken}`;\n\n  out.push({\n    json: {\n      ...r,\n      days_left: daysLeft,\n      new_stage: stage,\n      request_id: requestId,\n      needs_approval: needsApproval,\n      recipient_email: stage === '7D' ? r.manager_email : r.owner_email,\n      approve_url: approveUrl,\n      reject_url: rejectUrl,\n      new_status: needsApproval ? 'Pending Approval' : 'Active',\n      now_iso: new Date().toISOString()\n    }\n  });\n}\nreturn out;"
+      },
+      "id": "4fae67d2-41b2-41c5-b6d4-f3ce1afc4d55",
+      "name": "Evaluate Stage & Links",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        112,
+        -32
+      ]
+    },
+    {
+      "parameters": {
+        "sendTo": "={{ $json.recipient_email }}",
+        "subject": "={{ '[' + $json.new_stage + '] تنبيه تجديد: ' + $json.title }}",
+        "message": "=<div dir=\"rtl\" style=\"font-family:Arial,sans-serif;line-height:1.7\">\n  <h3>تنبيه تجديد ترخيص أو عقد</h3>\n  <p><strong>السجل:</strong> {{ $json.title }} ({{ $json.record_id }})</p>\n  <p><strong>تاريخ الانتهاء:</strong> {{ $json.expiry_date }} (المتبقي: {{ $json.days_left }} يوماً)</p>\n  <p><strong>تكلفة التجديد:</strong> {{ $json.renewal_cost }} ريال</p>\n  {{ $json.needs_approval ? '<p><a href=\"' + $json.approve_url + '\" style=\"padding:10px 16px;background:#16a34a;color:#fff;text-decoration:none;border-radius:6px\">اعتماد التجديد</a> &nbsp; <a href=\"' + $json.reject_url + '\" style=\"padding:10px 16px;background:#dc2626;color:#fff;text-decoration:none;border-radius:6px\">رفض التجديد</a></p>' : '<p>هذا تذكير مبكر للمراجعة والتجهيز.</p>' }}\n</div>",
+        "options": {}
+      },
+      "id": "efbd765f-0025-450b-8576-ad578dda1ef4",
+      "name": "Send Escalation Email",
+      "type": "n8n-nodes-base.gmail",
+      "typeVersion": 2.1,
+      "position": [
+        352,
+        -160
+      ],
+      "webhookId": "20e0e185-6440-42ed-85d7-6b9cddcb58e4"
+    },
+    {
+      "parameters": {
+        "operation": "update",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Licenses",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "record_id": "={{ $json.record_id }}",
+            "status": "={{ $json.new_status }}",
+            "last_stage": "={{ $json.new_stage }}"
+          },
+          "matchingColumns": [
+            "record_id"
+          ],
+          "schema": [
+            {
+              "id": "record_id",
+              "displayName": "record_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "title",
+              "displayName": "title",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "category",
+              "displayName": "category",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "expiry_date",
+              "displayName": "expiry_date",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "renewal_cost",
+              "displayName": "renewal_cost",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "owner_email",
+              "displayName": "owner_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "manager_email",
+              "displayName": "manager_email",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true,
+              "removed": false
+            },
+            {
+              "id": "status",
+              "displayName": "status",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "last_stage",
+              "displayName": "last_stage",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "row_number",
+              "displayName": "row_number",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "number",
+              "canBeUsedToMatch": true,
+              "readOnly": true,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "8c24fb27-8104-44b0-8702-60b62cf3dc69",
+      "name": "Update License Stage",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        352,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "append",
+        "documentId": {
+          "__rl": true,
+          "value": "REPLACE_WITH_YOUR_GOOGLE_SHEET_ID",
+          "mode": "id"
+        },
+        "sheetName": {
+          "__rl": true,
+          "value": "Audit_Logs",
+          "mode": "name"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "timestamp": "={{ $json.now_iso }}",
+            "record_id": "={{ $json.record_id }}",
+            "action": "={{ 'STAGE_' + $json.new_stage }}",
+            "actor": "n8n-scheduler",
+            "details": "={{ 'Sent signed notice to ' + $json.recipient_email }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "timestamp",
+              "displayName": "timestamp",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "record_id",
+              "displayName": "record_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "action",
+              "displayName": "action",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "actor",
+              "displayName": "actor",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            },
+            {
+              "id": "details",
+              "displayName": "details",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "type": "string",
+              "canBeUsedToMatch": true
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {}
+      },
+      "id": "194c295d-6402-412d-9b36-1a3a77e83fcc",
+      "name": "Write Audit Log",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 4.5,
+      "position": [
+        352,
+        160
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Daily 8AM Check": {
+      "main": [
+        [
+          {
+            "node": "Read Licenses",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Licenses": {
+      "main": [
+        [
+          {
+            "node": "Evaluate Stage & Links",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Evaluate Stage & Links": {
+      "main": [
+        [
+          {
+            "node": "Send Escalation Email",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Update License Stage",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Write Audit Log",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "nodeGroups": [],
+  "id": "PfmsGStvD2BSnwfa",
+  "tags": []
+}
